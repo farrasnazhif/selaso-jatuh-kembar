@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { PointerLockControls } from "three/addons/controls/PointerLockControls.js";
 import { V3, camera, colliders, walkables } from "./core.js";
 import { FH, VH } from "./house.js";
+import { MUSEUM_EXHIBITS } from "./museumDisplays.js";
 
 // ---------- player / controls ----------
 const overlay = document.getElementById("overlay");
@@ -111,59 +112,69 @@ function caption(text) {
 }
 
 // ---------- cinematic tour ----------
-const tourPos = new THREE.CatmullRomCurve3(
-  [
-    [36, 17, 48],
-    [16, 9, 38],
-    [3, 4, 27],
-    [0, 2.6, 19],
-    [0, 2.6, 15.2],
-    [0, 3.9, 11.4],
-    [-2.5, 3.75, 9.0],
-    [0, 4.05, 6.6],
-    [0, 4.05, 2.5],
-    [2.4, 4.1, -1.5],
-    [0.6, 4.2, -4.6],
-  ].map((p) => new V3(...p)),
-  false,
-  "centripetal",
-);
-const tourLook = new THREE.CatmullRomCurve3(
-  [
-    [0, 9, 0],
-    [0, 8.5, 0],
-    [0, 7, 0],
-    [0, 6, 6],
-    [0, 4.6, 6],
-    [-8, 3.9, 9],
-    [-12, 3.7, 7],
-    [0, 4, 0],
-    [0, 3.8, -7],
-    [-1, 3.8, -9],
-    [0, 3.9, -9.5],
-  ].map((p) => new V3(...p)),
-  false,
-  "centripetal",
-);
-const TOUR_LEN = 52,
-  tourCaps = [
-    [0, "Selaso Jatuh Kembar"],
-    [0.18, "Selembayung: crossed horns crowning the gables"],
-    [0.38, 'Two lower verandas, the "twin fallen" selaso'],
-    [0.62, "Balai, the main hall"],
-    [0.84, "Pelaminan, the royal dais"],
-  ];
+// Keyframes: { dur: seconds to get here, p: camera, l: look-at, cap, ex, ease }.
+// Outside flows on; inside the camera stops at every museum piece (ease in, slow push-in, move on).
+const OUTSIDE = [
+  [0, [36, 17, 48], [0, 9, 0], "Selaso Jatuh Kembar"],
+  [7, [16, 9, 38], [0, 8.5, 0], "Selembayung: crossed horns crowning the gables"],
+  [5.5, [3, 4, 27], [0, 7, 0]],
+  [4, [0, 2.6, 19], [0, 6, 6]],
+  [3, [0, 2.6, 15.2], [0, 4.6, 6]],
+  [3.5, [0, 3.9, 11.4], [-8, 3.9, 9], 'Two lower verandas, the "twin fallen" selaso'],
+  [3.5, [-2.5, 3.75, 9.0], [-12, 3.7, 7]],
+  [3.5, [0, 4.05, 6.6], [0, 4, 0], "Balai, the main hall"],
+  [3.5, [0, 4.1, 3.4], [0, 3.8, -7]],
+];
+// left side front-to-back, across the hall, right side back-to-front: keeps clear of pillars and cases
+const SHOWCASE = ["tepak-sirih", "keris-melayu", "gambus-kompangan", null, "baju-kurung-tanjak", "gurindam-dua-belas", "cerana-kendi"];
+const FOCUS = { "gambus-kompangan": { y: 0.75, d: 2.3, dz: -0.7 } };
+const TRAVEL = 3.2,
+  HOLD = 4.5,
+  PUSH = 0.35;
+function buildTour() {
+  const kf = OUTSIDE.map(([dur, p, l, cap]) => ({ dur, p: new V3(...p), l: new V3(...l), cap }));
+  for (const id of SHOWCASE) {
+    const ex = MUSEUM_EXHIBITS.find((e) => e.id === id);
+    if (!ex) {
+      // mid-hall waypoint: the view sweeps across the hall instead of into a corner
+      kf.push({ dur: 2.6, p: new V3(0, 4.3, -1.9), l: new V3(2, 3.9, -5.5), ease: false });
+      continue;
+    }
+    // slightly raised 3/4 view; FOCUS tunes pieces that sit lower or need a closer look
+    const side = Math.sign(ex.x),
+      tall = Math.abs(ex.x) > 6,
+      f = FOCUS[id] || (tall ? { y: 1.25, d: 3.0, dz: -0.8 } : { y: 1.15, d: 2.1, dz: 0.8 }),
+      l = new V3(ex.x, FH + f.y, ex.z),
+      p = new V3(ex.x - side * f.d, FH + f.y + 0.45, ex.z + f.dz);
+    kf.push({ dur: TRAVEL, p, l, ease: true });
+    kf.push({ dur: HOLD, p: p.clone().lerp(l, PUSH / p.distanceTo(l)), l, cap: ex.title, ex });
+  }
+  kf.push({ dur: 4, p: new V3(0, 4.2, 1.2), l: new V3(0, 3.9, -9.5), cap: "Pelaminan, the royal dais", ease: true });
+  kf.push({ dur: 7, p: new V3(0.6, 4.2, -4.6), l: new V3(0, 3.9, -9.5), ease: true });
+  let at = 0;
+  for (const k of kf) k.at = at += k.dur;
+  return {
+    kf,
+    total: at,
+    pos: new THREE.CatmullRomCurve3(kf.map((k) => k.p), false, "centripetal"),
+    look: new THREE.CatmullRomCurve3(kf.map((k) => k.l), false, "centripetal"),
+  };
+}
 let mode = "orbit",
   tourT = 0,
-  capIdx = -1;
+  segIdx = -1,
+  route = null;
 const lookTmp = new V3();
+const showExhibit = (ex) => dispatchEvent(new CustomEvent("tourexhibit", { detail: ex }));
 function startTour(t0 = 0) {
+  route ||= buildTour();
   mode = "tour";
-  tourT = t0;
-  capIdx = -1;
+  tourT = t0 * route.total;
+  segIdx = -1;
   overlay.classList.add("hidden");
 }
 function endTour() {
+  showExhibit(null);
   mode = "walk";
   player.pos.set(
     camera.position.x,
@@ -174,22 +185,24 @@ function endTour() {
   document.getElementById("explore").textContent = "Explore on foot";
 }
 function tour(dt) {
-  tourT = Math.min(1, tourT + dt / TOUR_LEN);
-  const t =
-    tourT < 0.5 ? 2 * tourT * tourT : 1 - Math.pow(-2 * tourT + 2, 2) / 2;
-  const e = 0.5 * t + 0.5 * tourT; // mostly linear with soft ends
-  camera.position.copy(tourPos.getPointAt(e));
-  lookTmp.lerp(
-    tourLook.getPointAt(e),
-    tourT < 0.001 ? 1 : Math.min(1, dt * 3),
-  );
+  const { kf, total, pos, look } = route;
+  tourT = Math.min(total, tourT + dt);
+  let i = 1;
+  while (i < kf.length - 1 && tourT > kf[i].at) i++;
+  const a = kf[i - 1],
+    b = kf[i];
+  let u = THREE.MathUtils.clamp((tourT - a.at) / b.dur, 0, 1);
+  if (b.ease) u = u * u * (3 - 2 * u);
+  const s = (i - 1 + u) / (kf.length - 1);
+  camera.position.copy(pos.getPoint(s));
+  lookTmp.lerp(look.getPoint(s), segIdx < 0 ? 1 : Math.min(1, dt * 3));
   camera.lookAt(lookTmp);
-  const ci = tourCaps.findLastIndex((c) => tourT >= c[0]);
-  if (ci !== capIdx) {
-    capIdx = ci;
-    caption(tourCaps[ci][1]);
+  if (i !== segIdx) {
+    segIdx = i;
+    if (b.cap) caption(b.cap);
+    showExhibit(b.ex || null);
   }
-  if (tourT >= 1) endTour();
+  if (tourT >= total) endTour();
 }
 
 export { controls, endTour, keys, mode, player, setMode, startTour, teleport, tour, walk };

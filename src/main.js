@@ -7,9 +7,11 @@ import "./post.js";
 import "./time.js";
 import "./player.js";
 import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { camera, params, renderer, scene } from "./core.js";
 import { HX, HZ0, HZ1, VH, mirror } from "./house.js";
 import { MUSEUM_EXHIBITS } from "./museumDisplays.js";
+import { PARTS, VIEWS, partAt } from "./parts.js";
 import { composer } from "./post.js";
 import { PRESETS, applyTime, cur, presetName, setTime, snapTime } from "./time.js";
 import { controls, endTour, keys, mode, player, setMode, startTour, teleport, tour, walk } from "./player.js";
@@ -54,7 +56,12 @@ function closeExhibitCard() {
   cardEl.setAttribute("aria-hidden", "true");
 }
 
+// the cinematic tour presents each piece itself
+addEventListener("tourexhibit", (e) =>
+  e.detail ? openExhibitCard(e.detail) : closeExhibitCard(),
+);
 function updateExhibitProximity() {
+  if (mode === "tour") return;
   if (mode !== "walk" || !overlay.classList.contains("hidden")) {
     if (activeExhibit) closeExhibitCard();
     nearbyExhibit = null;
@@ -95,12 +102,181 @@ function updateExhibitProximity() {
     promptEl.classList.remove("visible");
   }
 }
+// ---------- Architecture guide: draggable orbit + explanation card ----------
+const orbit = new OrbitControls(camera, renderer.domElement);
+orbit.enabled = false;
+orbit.enableDamping = true;
+orbit.dampingFactor = 0.08;
+orbit.minDistance = 2;
+orbit.maxDistance = 90;
+orbit.maxPolarAngle = Math.PI * 0.49; // stay above the ground
+orbit.screenSpacePanning = true;
+const hudEl = document.getElementById("hud"),
+  HUD_TEXT = hudEl.textContent,
+  guideCard = document.getElementById("guide-card"),
+  guideDetail = guideCard.querySelector(".guide-detail"),
+  GUIDE_INTRO = {
+    eyebrow: "Panduan",
+    title: "Pilih bagian rumah",
+    desc: "Klik bagian pada model atau pilih dari daftar di atas. Seret untuk memutar, gulir untuk zoom, klik kanan untuk menggeser.",
+  };
+let guide = false,
+  activePart = null,
+  fly = null;
+
+function flyTo([pos, target], dur = 1.2) {
+  fly = { p0: camera.position.clone(), t0: orbit.target.clone(), p1: new THREE.Vector3(...pos), t1: new THREE.Vector3(...target), start: performance.now(), dur };
+}
+// wall-clock based so the move still takes `dur` on slow GPUs (dt is clamped)
+function stepFly() {
+  if (!fly) return;
+  const k = Math.min(1, (performance.now() - fly.start) / (fly.dur * 1000)),
+    e = k * k * (3 - 2 * k);
+  camera.position.lerpVectors(fly.p0, fly.p1, e);
+  orbit.target.lerpVectors(fly.t0, fly.t1, e);
+  if (k === 1) fly = null;
+}
+orbit.addEventListener("start", () => (fly = null));
+
+// shift the projection centre right so the house isn't hidden behind the card
+function fitView() {
+  camera.aspect = innerWidth / innerHeight;
+  if (guide && innerWidth > 760) {
+    const shift = (guideCard.offsetWidth + 28) / 2;
+    camera.setViewOffset(innerWidth, innerHeight, -shift, 0, innerWidth, innerHeight);
+  } else {
+    camera.clearViewOffset();
+    camera.updateProjectionMatrix();
+  }
+}
+
+const viewBtns = document.querySelectorAll("#views button");
+function setView(v) {
+  viewBtns.forEach((b) => b.classList.toggle("on", b.dataset.v === v));
+  if (v) flyTo(VIEWS[v]);
+}
+viewBtns.forEach((b) => (b.onclick = () => setView(b.dataset.v)));
+
+function showGuideInfo(eyebrow, title, desc) {
+  document.getElementById("guide-category").textContent = eyebrow;
+  document.getElementById("guide-title").textContent = title;
+  document.getElementById("guide-desc").textContent = desc;
+  guideDetail.classList.remove("flash");
+  void guideDetail.offsetWidth; // restart the animation
+  guideDetail.classList.add("flash");
+}
+function markPart(id) {
+  activePart = id;
+  partBtns.forEach((b) => b.classList.toggle("on", b.dataset.id === id));
+}
+function selectPart(id, flyThere) {
+  markPart(id);
+  const p = PARTS.find((x) => x.id === id) || GUIDE_INTRO;
+  showGuideInfo(p.eyebrow, p.title, p.desc);
+  if (flyThere && p.cam) {
+    setView(null);
+    flyTo(p.cam);
+  }
+}
+const partBtns = PARTS.map((p) => {
+  const b = document.createElement("button");
+  b.textContent = p.label;
+  b.dataset.id = p.id;
+  b.onclick = () => selectPart(p.id, true);
+  document.getElementById("guide-parts").append(b);
+  return b;
+});
+
+function enterGuide() {
+  guide = true;
+  setMode("orbit");
+  overlay.classList.add("hidden");
+  document.body.classList.add("guide");
+  guideCard.setAttribute("aria-hidden", "false");
+  hudEl.textContent = "Seret untuk memutar · Gulir untuk zoom · Klik bagian rumah untuk penjelasan";
+  orbit.target.set(0, 8, 0);
+  orbit.enabled = true;
+  selectPart(activePart, false);
+  setView("depan");
+  fitView();
+}
+function exitGuide() {
+  guide = false;
+  fly = null;
+  orbit.enabled = false;
+  overlay.classList.remove("hidden");
+  document.body.classList.remove("guide");
+  guideCard.setAttribute("aria-hidden", "true");
+  hudEl.textContent = HUD_TEXT;
+  fitView();
+}
+document.getElementById("guide").onclick = enterGuide;
+document.getElementById("guide-back").onclick = exitGuide;
+
+// click (not drag) on the model -> explain that part
+const pickRay = new THREE.Raycaster(),
+  pickNdc = new THREE.Vector2();
+let downAt = null;
+renderer.domElement.addEventListener("pointerdown", (e) => (downAt = [e.clientX, e.clientY]));
+renderer.domElement.addEventListener("pointerup", (e) => {
+  if (!guide || e.button !== 0 || !downAt) return;
+  if (Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5) return;
+  pickNdc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  pickRay.setFromCamera(pickNdc, camera);
+  const hit = pickRay
+    .intersectObjects(scene.children, true)
+    .find((h) => h.distance < 200 && h.object.isMesh && h.object.visible);
+  if (!hit) return;
+  const ex = MUSEUM_EXHIBITS.find((x) => x.id === hit.object.userData.exhibitId);
+  if (ex) {
+    markPart("pelaminan");
+    return showGuideInfo(ex.category, ex.title, ex.description);
+  }
+  const id = partAt(hit.point);
+  if (id) selectPart(id, false);
+});
+// Pointer Lock is refused in embedded frames (e.g. an in-app browser pane): fall back to drag-to-look
+let dragLook = false,
+  dragFrom = null;
+const looking = () => controls.isLocked || dragLook;
+// shortcut: relies on three r170's private handler name; we report the failure ourselves instead
+document.removeEventListener("pointerlockerror", controls._onPointerlockError);
+function startDragLook() {
+  if (mode !== "walk" || dragLook) return;
+  dragLook = true;
+  overlay.classList.add("hidden");
+  cross.style.display = "block";
+}
+function stopDragLook() {
+  dragLook = false;
+  dragFrom = null;
+  cross.style.display = "none";
+  closeExhibitCard();
+  overlay.classList.remove("hidden");
+  document.getElementById("explore").textContent = "Resume";
+}
+document.addEventListener("pointerlockerror", startDragLook);
+renderer.domElement.addEventListener("pointerdown", (e) => {
+  if (dragLook) dragFrom = [e.clientX, e.clientY];
+});
+addEventListener("pointermove", (e) => {
+  if (!dragLook || !dragFrom) return;
+  camera.rotation.y -= (e.clientX - dragFrom[0]) * 0.004;
+  camera.rotation.x = THREE.MathUtils.clamp(
+    camera.rotation.x - (e.clientY - dragFrom[1]) * 0.004,
+    -1.5,
+    1.5,
+  );
+  dragFrom = [e.clientX, e.clientY];
+});
+addEventListener("pointerup", () => (dragFrom = null));
+
 document.getElementById("explore").onclick = () => {
   if (mode !== "walk") {
     setMode("walk");
     teleport(0);
   }
-  controls.lock();
+  Promise.resolve(controls.domElement.requestPointerLock()).catch(startDragLook);
 };
 document.getElementById("tour").onclick = () => startTour();
 document.querySelectorAll("#time button").forEach(
@@ -123,7 +299,7 @@ controls.addEventListener("unlock", () => {
   }
 });
 addEventListener("mousedown", (e) => {
-  if (e.button !== 0 || mode !== "walk" || !controls.isLocked) return;
+  if (e.button !== 0 || mode !== "walk" || !looking()) return;
   exhibitRay.setFromCamera(CENTER_NDC, camera);
   exhibitRay.far = CLICK_MAX_DIST;
   const hits = exhibitRay.intersectObjects(exhibitObjects, true);
@@ -147,6 +323,8 @@ addEventListener("keydown", (e) => {
     else if (nearbyExhibit) openExhibitCard(nearbyExhibit);
   }
   if (e.code === "Escape" && activeExhibit) closeExhibitCard();
+  else if (e.code === "Escape" && dragLook) stopDragLook();
+  if (e.code === "Escape" && guide) exitGuide();
   if (mode === "walk" && /^Digit[1-4]$/.test(e.code)) {
     closeExhibitCard();
     teleport(+e.code.slice(5) - 1);
@@ -158,8 +336,7 @@ addEventListener("blur", () => {
   for (const k in keys) keys[k] = false;
 });
 addEventListener("resize", () => {
-  camera.aspect = innerWidth / innerHeight;
-  camera.updateProjectionMatrix();
+  fitView();
   renderer.setSize(innerWidth, innerHeight);
   composer.setSize(innerWidth, innerHeight);
 });
@@ -183,7 +360,10 @@ let frame = 0,
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.05);
   frame++;
-  if (mode === "orbit") {
+  if (mode === "orbit" && guide) {
+    stepFly();
+    orbit.update(dt);
+  } else if (mode === "orbit") {
     const a = clock.elapsedTime * 0.06 + 0.5;
     camera.position.set(
       Math.sin(a) * 42,
@@ -192,7 +372,7 @@ renderer.setAnimationLoop(() => {
     );
     camera.lookAt(0, 8, 0);
   } else if (mode === "tour") tour(dt);
-  else if (controls.isLocked) walk(dt);
+  else if (looking()) walk(dt);
   updateExhibitProximity();
   applyTime(dt, frame);
   const c = camera.position,
@@ -226,4 +406,10 @@ if (params.has("selftest")) {
       .join(",");
   };
   document.title = "SELFTEST " + run(0) + " | " + run(6);
+  // part classifier sanity check: roof, veranda, stairs, piers, hall, dais
+  const probe = [[0, 12, 0], [-12, 3, 0], [0, 1, 11], [5, 1, 5], [10, 5, 0], [0, 3.5, -7]]
+    .map((p) => partAt(new THREE.Vector3(...p)))
+    .join(",");
+  console.assert(probe === "atap,selaso,tangga,kolong,balai,pelaminan", probe);
+  document.title += " | parts " + probe;
 }

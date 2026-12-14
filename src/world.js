@@ -1,9 +1,9 @@
 import * as THREE from "three";
 import { Sky } from "three/addons/objects/Sky.js";
 import { V3, rnd, scene, setSeed } from "./core.js";
-import { T, ctex } from "./textures.js";
-import { M, alphaDepth, block, boxAt, lampMats, std } from "./materials.js";
+import { M, block, boxAt, lampMats, std } from "./materials.js";
 import { CH, FH } from "./house.js";
+import { flushLeaves, leafBall } from "./vegetation.js";
 
 // ---------- lights ----------
 const sun = new THREE.DirectionalLight("#fff4e0", 3);
@@ -68,99 +68,19 @@ nightLight(-8, 4.4, 10.6, 14);
 nightLight(8, 4.4, 10.6, 14);
 
 // ---------- vegetation, lamps ----------
-const leafMat = std({
-  map: T.frond,
-  alphaTest: 0.5,
-  side: THREE.DoubleSide,
-  roughness: 0.75,
-});
-const leafDepth = alphaDepth(T.frond);
-const trunkMat = std({ color: "#76644f", roughness: 1 });
-function palm(x, z, h, lean, rot) {
-  const g = new THREE.Group();
-  const c = new THREE.CatmullRomCurve3([
-    new V3(0, 0, 0),
-    new V3(lean * 0.2, h * 0.35, 0),
-    new V3(lean * 0.7, h * 0.7, 0),
-    new V3(lean, h, 0),
-  ]);
-  const trunk = new THREE.Mesh(
-    new THREE.TubeGeometry(c, 20, 0.2, 8),
-    trunkMat,
-  );
-  trunk.castShadow = true;
-  g.add(trunk);
-  const top = c.getPoint(1);
-  for (let i = 0; i < 12; i++) {
-    const L = 3.6 + rnd() * 1.4,
-      fg = new THREE.PlaneGeometry(L, 1.1, 12, 1);
-    fg.rotateX(-Math.PI / 2);
-    fg.translate(L / 2, 0, 0);
-    const p = fg.attributes.position;
-    for (let k = 0; k < p.count; k++) {
-      const u = p.getX(k);
-      p.setY(k, 0.5 * u - 0.13 * u * u - Math.abs(p.getZ(k)) * 0.3);
-    }
-    fg.computeVertexNormals();
-    const f = new THREE.Mesh(fg, leafMat);
-    f.customDepthMaterial = leafDepth;
-    f.castShadow = true;
-    f.position.copy(top);
-    f.rotation.set(
-      0,
-      (i / 12) * Math.PI * 2 + rnd() * 0.3,
-      (rnd() - 0.4) * 0.5,
-    );
-    g.add(f);
-  }
-  g.position.set(x, 0, z);
-  g.rotation.y = rot;
-  scene.add(g);
-  block(x - 0.3, x + 0.3, 0, 3, z - 0.3, z + 0.3);
-}
 setSeed(99);
-for (const [x, z, h] of [
-  [-19, -5, 9],
-  [-17.5, 13, 10],
-  [19, 9, 11],
-  [20, -7, 9],
-  [-27, 26, 12],
-  [27, 30, 10],
-  [-14, -19, 10],
-  [15, -21, 12],
-  [31, 4, 9],
-  [-32, 6, 11],
-  [-29, -14, 10],
-  [33, -16, 12],
-  [8, -26, 11],
-  [-6, -27, 9],
-])
-  palm(x, z, h, 1 + rnd() * 1.8, rnd() * 6.28);
-
 const flowers = [];
-const bushMat = [0, 1, 2].map((i) =>
-  std({
-    color: ["#2f5e22", "#3d6f28", "#284f1e"][i],
-    roughness: 0.9,
-    flatShading: true,
-  }),
-);
+const HEDGE = ["#7fae62", "#93bf72", "#74a058"];
 function bush(x, z, s) {
   for (let k = 0; k < 3; k++) {
     const r = s * (0.45 + rnd() * 0.35),
-      m = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 1), bushMat[k]);
-    m.position.set(
-      x + (rnd() - 0.5) * s,
-      r * 0.75,
-      z + (rnd() - 0.5) * s * 0.6,
-    );
-    m.castShadow = m.receiveShadow = true;
-    scene.add(m);
+      c = new V3(x + (rnd() - 0.5) * s, r * 0.75, z + (rnd() - 0.5) * s * 0.6);
+    leafBall(c, r, HEDGE[k], 9);
     for (let f = 0; f < 7; f++) {
       const d = new V3(rnd() - 0.5, rnd() * 0.9, rnd() - 0.5)
         .normalize()
-        .multiplyScalar(r * 0.98);
-      flowers.push(d.add(m.position));
+        .multiplyScalar(r * 1.05);
+      flowers.push(d.add(c));
     }
   }
 }
@@ -171,6 +91,7 @@ for (let z = -9; z <= 9; z += 1.8) {
   bush(-14.2, z, 1 + rnd() * 0.3);
   bush(14.2, z, 1 + rnd() * 0.3);
 }
+flushLeaves();
 {
   const im = new THREE.InstancedMesh(
       new THREE.SphereGeometry(0.07, 6, 4),
@@ -184,63 +105,6 @@ for (let z = -9; z <= 9; z += 1.8) {
     im.setColorAt(i, col.set(["#e2244a", "#ff6fa0", "#f2d23c"][i % 3]));
   });
   scene.add(im);
-}
-{
-  // distant jungle: a painted treeline ring
-  const t = ctex(
-    2048,
-    256,
-    (g, w, h) => {
-      for (let i = 0; i < 30; i++) {
-        // palm silhouettes poking above the canopy
-        const x = rnd() * w,
-          top = 20 + rnd() * 60;
-        g.strokeStyle = "#1d3518";
-        g.lineWidth = 3;
-        g.beginPath();
-        g.moveTo(x, h);
-        g.quadraticCurveTo(
-          x + 10,
-          (h + top) / 2,
-          x + rnd() * 16 - 8,
-          top,
-        );
-        g.stroke();
-        g.lineWidth = 4;
-        for (let k = 0; k < 7; k++) {
-          const a = (k / 7) * Math.PI * 2;
-          g.beginPath();
-          g.moveTo(x, top);
-          g.quadraticCurveTo(
-            x + Math.cos(a) * 22,
-            top - 10,
-            x + Math.cos(a) * 34,
-            top + 14 + Math.abs(Math.sin(a)) * 6,
-          );
-          g.stroke();
-        }
-      }
-      for (let i = 0; i < 900; i++) {
-        const x = rnd() * w,
-          y = 95 + rnd() * 120,
-          r = 12 + rnd() * 30;
-        g.fillStyle = `hsl(${95 + rnd() * 30},${30 + rnd() * 20}%,${10 + rnd() * 12}%)`;
-        g.beginPath();
-        g.arc(x, y, r, 0, Math.PI * 2);
-        g.fill();
-      }
-      g.fillStyle = "#16260f";
-      g.fillRect(0, 200, w, 56);
-    },
-    4,
-    1,
-  );
-  const ring = new THREE.Mesh(
-    new THREE.CylinderGeometry(130, 130, 34, 96, 1, true),
-    std({ map: t, alphaTest: 0.5, side: THREE.BackSide, roughness: 1 }),
-  );
-  ring.position.y = 15;
-  scene.add(ring);
 }
 function lamp(x, z) {
   boxAt(x - 0.18, x + 0.18, 0, 0.3, z - 0.18, z + 0.18, M.white, {

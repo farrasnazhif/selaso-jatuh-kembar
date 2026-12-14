@@ -13,6 +13,7 @@
       <div class="btns">
         <button class="primary" id="explore">Explore on foot</button>
         <button id="tour">Cinematic tour</button>
+        <button id="guide">Architecture guide</button>
       </div>
       <div class="keys">
         <kbd>W A S D</kbd> move &nbsp; <kbd>Shift</kbd> run &nbsp;
@@ -26,6 +27,27 @@
       ><button data-t="golden">Golden hour</button
       ><button data-t="night">Night</button>
     </div>
+    <div id="views">
+      <button data-v="depan">Depan</button
+      ><button data-v="samping">Samping</button
+      ><button data-v="belakang">Belakang</button
+      ><button data-v="dalam">Dalam</button>
+    </div>
+    <aside id="guide-card" aria-live="polite" aria-hidden="true">
+      <div class="exhibit-header">
+        <div class="exhibit-category">Arsitektur Melayu Riau</div>
+        <h2 class="exhibit-title">Selaso Jatuh Kembar</h2>
+      </div>
+      <div id="guide-parts"></div>
+      <div class="guide-detail">
+        <div id="guide-category" class="exhibit-category"></div>
+        <h3 id="guide-title"></h3>
+        <p id="guide-desc" class="exhibit-desc"></p>
+      </div>
+      <div class="exhibit-footer">
+        Tekan <kbd>Esc</kbd> atau <button id="guide-back">kembali</button>
+      </div>
+    </aside>
     <div id="cross"></div>
     <div id="caption"></div>
     <div id="exhibit-prompt" aria-live="polite">
