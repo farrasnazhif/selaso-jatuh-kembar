@@ -3,6 +3,7 @@ import { Reflector } from "three/addons/objects/Reflector.js";
 import { V2, scene, walkables } from "./core.js";
 import { T, rep } from "./textures.js";
 import { M, block, boxAt, gable, lampMats, roomEnv, skirt, std, strip } from "./materials.js";
+import { createMuseumDisplays } from "./museumDisplays.js";
 
 // ---------- layout constants ----------
 const VH = 2.0,
@@ -612,5 +613,8 @@ for (const [x0, x1, z0, z1] of [
     block(x - 0.15, x + 0.15, FH, FH + 2.6, z - 0.15, z + 0.15);
   }
 }
+
+// museum displays (4 pedestal vitrine simetris di kiri & kanan karpet)
+createMuseumDisplays({ floorY: FH });
 
 export { CH, FH, HX, HZ0, HZ1, VH, mirror };
