@@ -124,11 +124,7 @@ function applyTime(dt, frame) {
         ? col(from[k], target[k], t)
         : from[k] + (target[k] - from[k]) * t;
   const u = sky.material.uniforms,
-    sp = new V3().setFromSphericalCoords(
-      1,
-      deg(90 - cur.el),
-      deg(cur.az),
-    );
+    sp = new V3().setFromSphericalCoords(1, deg(90 - cur.el), deg(cur.az));
   u.sunPosition.value.copy(sp);
   u.turbidity.value = cur.turb;
   u.rayleigh.value = cur.ray;
